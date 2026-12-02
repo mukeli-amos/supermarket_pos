@@ -1,7 +1,10 @@
 
+
 import 'package:flutter/material.dart';
+
 import '../services/api_service.dart';
 import 'employee_registration_screen.dart';
+import 'employee_edit_screen.dart';
 
 class EmployeesScreen extends StatefulWidget {
   const EmployeesScreen({super.key});
@@ -11,9 +14,11 @@ class EmployeesScreen extends StatefulWidget {
 }
 
 class _EmployeesScreenState extends State<EmployeesScreen> {
-  final TextEditingController _searchController = TextEditingController();
+  final TextEditingController _searchController =
+      TextEditingController();
 
   List<dynamic> _employees = [];
+
   bool _isLoading = true;
   String? _errorMessage;
 
@@ -33,7 +38,7 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     super.dispose();
   }
 
-  // Retrieve employees from PostgreSQL through the API.
+  // LOAD EMPLOYEES
   Future<void> _loadEmployees({String search = ''}) async {
     setState(() {
       _isLoading = true;
@@ -55,12 +60,7 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     });
   }
 
-  // Search employees.
-  void _searchEmployees(String value) {
-    _loadEmployees(search: value);
-  }
-
-  // Open the registration screen and refresh after successful registration.
+  // OPEN REGISTRATION SCREEN
   Future<void> _openRegistrationScreen() async {
     final result = await Navigator.push<bool>(
       context,
@@ -77,90 +77,194 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      color: background,
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Page heading and registration button.
-          Row(
+  // OPEN EDIT SCREEN
+  Future<void> _editEmployee(
+    Map<String, dynamic> employee,
+  ) async {
+    final result = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EmployeeEditScreen(
+          employee: employee,
+        ),
+      ),
+    );
+
+    if (!mounted) return;
+
+    if (result == true) {
+      _loadEmployees(
+        search: _searchController.text,
+      );
+    }
+  }
+
+  // CONFIRM AND CHANGE EMPLOYEE STATUS
+  Future<void> _changeEmployeeStatus(
+    Map<String, dynamic> employee,
+  ) async {
+    final employeeId = int.parse(employee['id'].toString());
+
+    final isCurrentlyActive = employee['is_active'] == true;
+    final newStatus = !isCurrentlyActive;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: Text(
+            newStatus ? 'Activate Employee' : 'Deactivate Employee',
+          ),
+          content: Text(
+            newStatus
+                ? 'Are you sure you want to activate ${employee['fullname']}?'
+                : 'Are you sure you want to deactivate ${employee['fullname']}?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dialogContext, false);
+              },
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Navigator.pop(dialogContext, true);
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor:
+                    newStatus ? Colors.blue : Colors.red,
+                foregroundColor: Colors.white,
+              ),
+              child: Text(
+                newStatus ? 'Activate' : 'Deactivate',
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isLoading = true);
+
+    final result = await ApiService.updateEmployeeStatus(
+      employeeId: employeeId,
+      isActive: newStatus,
+    );
+
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(result['message'] ?? 'Status update completed.'),
+        backgroundColor:
+            result['success'] == true ? Colors.blue : Colors.red,
+      ),
+    );
+
+    await _loadEmployees(
+      search: _searchController.text,
+    );
+  }
+
+  // PAGE HEADER
+  Widget _buildHeader() {
+    return Row(
+      children: [
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Employee Management',
-                      style: TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
-                        color: navy,
-                      ),
-                    ),
-                    SizedBox(height: 5),
-                    Text(
-                      'View and manage supermarket employees.',
-                      style: TextStyle(color: Colors.blueGrey),
-                    ),
-                  ],
+              Text(
+                'Employee Management',
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                  color: navy,
                 ),
               ),
-              ElevatedButton.icon(
-                onPressed: _openRegistrationScreen,
-                icon: const Icon(Icons.person_add),
-                label: const Text('Register Employee'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: blue,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 14,
-                  ),
-                ),
+              SizedBox(height: 5),
+              Text(
+                'View and manage supermarket employees.',
+                style: TextStyle(color: Colors.blueGrey),
               ),
             ],
           ),
-
-          const SizedBox(height: 24),
-
-          // Search field.
-          TextField(
-            controller: _searchController,
-            onSubmitted: _searchEmployees,
-            decoration: InputDecoration(
-              hintText: 'Search by name, username or email...',
-              prefixIcon: const Icon(Icons.search),
-              suffixIcon: IconButton(
-                onPressed: () {
-                  _searchController.clear();
-                  _loadEmployees();
-                },
-                icon: const Icon(Icons.clear),
-              ),
-              filled: true,
-              fillColor: Colors.white,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
-                borderSide: BorderSide.none,
-              ),
+        ),
+        ElevatedButton.icon(
+          onPressed: _openRegistrationScreen,
+          icon: const Icon(Icons.person_add),
+          label: const Text('Register Employee'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: blue,
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(
+              horizontal: 18,
+              vertical: 14,
             ),
           ),
+        ),
+      ],
+    );
+  }
 
-          const SizedBox(height: 20),
-
-          // Employee list.
-          Expanded(
-            child: _buildEmployeeContent(),
-          ),
-        ],
+  // SEARCH FIELD
+  Widget _buildSearchField() {
+    return TextField(
+      controller: _searchController,
+      onSubmitted: (value) {
+        _loadEmployees(search: value);
+      },
+      decoration: InputDecoration(
+        hintText: 'Search by name, username or email...',
+        prefixIcon: const Icon(Icons.search),
+        suffixIcon: IconButton(
+          onPressed: () {
+            _searchController.clear();
+            _loadEmployees();
+          },
+          icon: const Icon(Icons.clear),
+        ),
+        filled: true,
+        fillColor: Colors.white,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide.none,
+        ),
       ),
     );
   }
 
-  Widget _buildEmployeeContent() {
+  // EMPLOYEE STATUS BADGE
+  Widget _statusBadge(bool isActive) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: 10,
+        vertical: 6,
+      ),
+      decoration: BoxDecoration(
+        color: isActive
+            ? const Color(0xFFE5F5EB)
+            : const Color(0xFFFCE8E8),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        isActive ? 'Active' : 'Inactive',
+        style: TextStyle(
+          color: isActive
+              ? const Color(0xFF237A45)
+              : Colors.red,
+          fontWeight: FontWeight.w600,
+          fontSize: 12,
+        ),
+      ),
+    );
+  }
+
+  // EMPLOYEE TABLE
+  Widget _buildEmployeeTable() {
     if (_isLoading) {
       return const Center(
         child: CircularProgressIndicator(),
@@ -208,14 +312,30 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
               DataColumn(label: Text('Username')),
               DataColumn(label: Text('Email')),
               DataColumn(label: Text('Role')),
+              DataColumn(label: Text('Status')),
+              DataColumn(label: Text('Actions')),
             ],
-            rows: _employees.map((employee) {
+            rows: _employees.map((item) {
+              final employee =
+                  Map<String, dynamic>.from(item as Map);
+
+              final isActive = employee['is_active'] == true;
+
+            
               return DataRow(
                 cells: [
-                  DataCell(Text('${employee['id']}')),
-                  DataCell(Text('${employee['fullname']}')),
-                  DataCell(Text('${employee['username']}')),
-                  DataCell(Text(employee['email'] ?? '-')),
+                  DataCell(
+                    Text('${employee['id']}'),
+                  ),
+                  DataCell(
+                    Text('${employee['fullname']}'),
+                  ),
+                  DataCell(
+                    Text('${employee['username']}'),
+                  ),
+                  DataCell(
+                    Text(employee['email'] ?? '-'),
+                  ),
                   DataCell(
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -235,11 +355,63 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
                       ),
                     ),
                   ),
+                  DataCell(
+                    _statusBadge(isActive),
+                  ),
+                  DataCell(
+                    Row(
+                      children: [
+                        IconButton(
+                          tooltip: 'Edit employee',
+                          onPressed: () => _editEmployee(employee),
+                          icon: const Icon(
+                            Icons.edit_outlined,
+                            color: blue,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: isActive
+                              ? 'Deactivate employee'
+                              : 'Activate employee',
+                          onPressed: () =>
+                              _changeEmployeeStatus(employee),
+                          icon: Icon(
+                            isActive
+                                ? Icons.person_off_outlined
+                                : Icons.person_outline,
+                            color: isActive
+                                ? Colors.red
+                                : Colors.blue,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               );
             }).toList(),
           ),
         ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: background,
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildHeader(),
+          const SizedBox(height: 24),
+          _buildSearchField(),
+          const SizedBox(height: 20),
+          Expanded(
+            child: _buildEmployeeTable(),
+          ),
+        ],
       ),
     );
   }

@@ -1,4 +1,5 @@
 
+
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -37,9 +38,7 @@ router.post('/setup/first-admin', async (req, res) => {
       });
     }
 
-    const count = await pool.query(
-      'SELECT COUNT(*) FROM users'
-    );
+    const count = await pool.query('SELECT COUNT(*) FROM users');
 
     if (Number(count.rows[0].count) > 0) {
       return res.status(403).json({
@@ -53,7 +52,7 @@ router.post('/setup/first-admin', async (req, res) => {
       `INSERT INTO users
        (fullname, username, email, password_hash, role_id)
        VALUES ($1, $2, $3, $4, 1)
-       RETURNING id, fullname, username, email, role_id`,
+       RETURNING id, fullname, username, email, role_id, is_active`,
       [fullname, username, email || null, passwordHash]
     );
 
@@ -88,8 +87,15 @@ router.post('/login', async (req, res) => {
     }
 
     const result = await pool.query(
-      `SELECT u.id, u.fullname, u.username, u.email,
-              u.password_hash, u.role_id, r.role_name
+      `SELECT
+         u.id,
+         u.fullname,
+         u.username,
+         u.email,
+         u.password_hash,
+         u.role_id,
+         u.is_active,
+         r.role_name
        FROM users u
        JOIN roles r ON r.id = u.role_id
        WHERE LOWER(u.username) = LOWER($1)
@@ -117,6 +123,12 @@ router.post('/login', async (req, res) => {
       });
     }
 
+    if (!user.is_active) {
+      return res.status(403).json({
+        message: 'Your account has been deactivated. Contact the administrator.',
+      });
+    }
+
     res.json({
       message: 'Login successful.',
       token: createToken(user),
@@ -127,6 +139,7 @@ router.post('/login', async (req, res) => {
         email: user.email,
         role_id: user.role_id,
         role: user.role_name,
+        is_active: user.is_active,
       },
     });
   } catch (error) {
@@ -176,7 +189,7 @@ router.post(
         `INSERT INTO users
          (fullname, username, email, password_hash, role_id)
          VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, fullname, username, email, role_id`,
+         RETURNING id, fullname, username, email, role_id, is_active`,
         [fullname, username, email || null, passwordHash, role_id]
       );
 
@@ -199,6 +212,7 @@ router.post(
     }
   }
 );
+
 // Get all registered employees
 router.get(
   '/employees',
@@ -215,6 +229,7 @@ router.get(
            u.username,
            u.email,
            u.role_id,
+           u.is_active,
            r.role_name
          FROM users u
          JOIN roles r ON r.id = u.role_id
@@ -243,12 +258,153 @@ router.get(
   }
 );
 
+// Edit employee details
+router.put(
+  '/employees/:id',
+  authenticate,
+  authorizeRoles('Administrator'),
+  async (req, res) => {
+    try {
+      const employeeId = Number(req.params.id);
+      const { fullname, username, email, role_id } = req.body;
+
+      if (!Number.isInteger(employeeId) || employeeId <= 0) {
+        return res.status(400).json({
+          message: 'Invalid employee ID.',
+        });
+      }
+
+      if (!fullname?.trim() || !username?.trim() || !role_id) {
+        return res.status(400).json({
+          message: 'Full name, username and role are required.',
+        });
+      }
+
+      const role = await pool.query(
+        'SELECT id FROM roles WHERE id = $1',
+        [role_id]
+      );
+
+      if (role.rows.length === 0) {
+        return res.status(400).json({
+          message: 'Invalid employee role.',
+        });
+      }
+
+      const result = await pool.query(
+        `UPDATE users
+         SET fullname = $1,
+             username = $2,
+             email = $3,
+             role_id = $4
+         WHERE id = $5
+         RETURNING id, fullname, username, email,
+                   role_id, is_active`,
+        [
+          fullname.trim(),
+          username.trim(),
+          email?.trim() || null,
+          role_id,
+          employeeId,
+        ]
+      );
+
+      if (result.rows.length === 0) {
+        return res.status(404).json({
+          message: 'Employee not found.',
+        });
+      }
+
+      res.json({
+        message: 'Employee details updated successfully.',
+        employee: result.rows[0],
+      });
+    } catch (error) {
+      console.error('Employee update error:', error.message);
+
+      if (error.code === '23505') {
+        return res.status(409).json({
+          message: 'Username or email already exists.',
+        });
+      }
+
+      res.status(500).json({
+        message: 'Could not update employee.',
+      });
+    }
+  }
+);
+
+// Activate or deactivate employee
+router.patch(
+  '/employees/:id/status',
+  authenticate,
+  authorizeRoles('Administrator'),
+  async (req, res) => {
+    try {
+      const employeeId = Number(req.params.id);
+      const { is_active } = req.body;
+
+      if (!Number.isInteger(employeeId) || employeeId <= 0) {
+        return res.status(400).json({
+          message: 'Invalid employee ID.',
+        });
+      }
+
+      if (typeof is_active !== 'boolean') {
+        return res.status(400).json({
+          message: 'is_active must be true or false.',
+        });
+      }
+
+      if (String(req.user.userId) === String(employeeId) && !is_active) {
+        return res.status(403).json({
+          message: 'You cannot deactivate your own account.',
+        });
+      }
+
+      const result = await pool.query(
+        `UPDATE users
+         SET is_active = $1
+         WHERE id = $2
+         RETURNING id, fullname, username, is_active`,
+        [is_active, employeeId]
+      );
+
+      if (result.rows.length === 0) {
+        return res.status(404).json({
+          message: 'Employee not found.',
+        });
+      }
+
+      res.json({
+        message: is_active
+          ? 'Employee account activated successfully.'
+          : 'Employee account deactivated successfully.',
+        employee: result.rows[0],
+      });
+    } catch (error) {
+      console.error('Employee status update error:', error.message);
+
+      res.status(500).json({
+        message: 'Could not update employee status.',
+      });
+    }
+  }
+);
+
 // Get currently logged-in employee
 router.get('/me', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT u.id, u.fullname, u.username, u.email,
-              u.role_id, r.role_name
+      `SELECT
+         u.id,
+         u.fullname,
+         u.username,
+         u.email,
+         u.role_id,
+         u.is_active,
+         r.role_name
        FROM users u
        JOIN roles r ON r.id = u.role_id
        WHERE u.id = $1`,
@@ -265,6 +421,8 @@ router.get('/me', authenticate, async (req, res) => {
       user: result.rows[0],
     });
   } catch (error) {
+    console.error('Profile retrieval error:', error.message);
+
     res.status(500).json({
       message: 'Could not retrieve employee details.',
     });
