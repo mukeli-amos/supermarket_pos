@@ -429,9 +429,13 @@ class _InventoryScreenState extends State<InventoryScreen> {
       children: _movements.map<Widget>((rawMovement) {
         final movement =
             Map<String, dynamic>.from(rawMovement);
+final movementType = movement['movement_type']?.toString().toLowerCase();
 
-        final increase =
-            movement['movement_type'] == 'increase';
+final increase = [
+  'increase',
+  'purchase',
+  'opening_stock',
+].contains(movementType);
 
         return ListTile(
           leading: CircleAvatar(

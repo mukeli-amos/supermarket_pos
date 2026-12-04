@@ -1,6 +1,16 @@
 
 const express = require('express');
-const pool = require('../config/database');
+const { Op, fn, col, literal } = require('sequelize');
+
+const {
+  sequelize,
+  Product,
+  Category,
+  Unit,
+  StockMovement,
+  User,
+} = require('../models');
+
 const {
   authenticate,
   authorizeRoles,
@@ -23,180 +33,283 @@ function validPositiveNumber(value) {
   );
 }
 
+// ======================================================
 // GET /api/inventory
+// Retrieve inventory with search, filters and summary.
+// ======================================================
+
 router.get('/', async (req, res) => {
   try {
     const { search, stock_status } = req.query;
 
-    const result = await pool.query(
-      `
-      SELECT
-        p.id,
-        p.product_name,
-        p.sku,
-        p.barcode,
-        p.category_id,
-        COALESCE(c.category_name, 'Uncategorised') AS category_name,
-        p.base_unit_id,
-        COALESCE(u.unit_name, 'Unit') AS unit_name,
-        COALESCE(u.abbreviation, '') AS unit_abbreviation,
-        p.cost_price,
-        p.stock_on_hand,
-        p.reorder_level,
-        p.is_active,
-        CASE
-          WHEN p.stock_on_hand <= 0 THEN 'out_of_stock'
-          WHEN p.stock_on_hand < $3 THEN 'low_stock'
-          ELSE 'in_stock'
-        END AS stock_status
-      FROM products p
-      LEFT JOIN categories c ON c.id = p.category_id
-      LEFT JOIN units u ON u.id = p.base_unit_id
-      WHERE
-        (
-          $1::text IS NULL
-          OR p.product_name ILIKE '%' || $1 || '%'
-          OR p.sku ILIKE '%' || $1 || '%'
-          OR p.barcode ILIKE '%' || $1 || '%'
-          OR c.category_name ILIKE '%' || $1 || '%'
-        )
-        AND (
-          $2::text IS NULL
-          OR CASE
-            WHEN p.stock_on_hand <= 0 THEN 'out_of_stock'
-            WHEN p.stock_on_hand < $3 THEN 'low_stock'
-            ELSE 'in_stock'
-          END = $2
-        )
-      ORDER BY p.product_name ASC
-      `,
-      [
-        search && search.trim() ? search.trim() : null,
-        stock_status && stock_status !== 'All'
-          ? stock_status
-          : null,
-        LOW_STOCK_THRESHOLD,
-      ]
-    );
+    const where = {};
 
-    const summary = await pool.query(
-      `
-      SELECT
-        COUNT(*)::int AS total_products,
-        COALESCE(SUM(stock_on_hand), 0) AS total_stock_units,
-        COUNT(*) FILTER (
-          WHERE stock_on_hand > 0
-            AND stock_on_hand < $1
-        )::int AS low_stock_products,
-        COUNT(*) FILTER (
-          WHERE stock_on_hand <= 0
-        )::int AS out_of_stock_products
-      FROM products
-      WHERE is_active = TRUE
-      `,
-      [LOW_STOCK_THRESHOLD]
-    );
+    if (search && search.trim()) {
+      const term = `%${search.trim()}%`;
 
-    res.json({
-      success: true,
-      inventory: result.rows,
-      summary: summary.rows[0],
-      total: result.rows.length,
+      where[Op.or] = [
+        { product_name: { [Op.iLike]: term } },
+        { sku: { [Op.iLike]: term } },
+        { barcode: { [Op.iLike]: term } },
+        { '$category.category_name$': { [Op.iLike]: term } },
+      ];
+    }
+
+    if (stock_status && stock_status !== 'All') {
+      if (stock_status === 'out_of_stock') {
+        where.stock_on_hand = { [Op.lte]: 0 };
+      } else if (stock_status === 'low_stock') {
+        where.stock_on_hand = {
+          [Op.gt]: 0,
+          [Op.lt]: LOW_STOCK_THRESHOLD,
+        };
+      } else if (stock_status === 'in_stock') {
+        where.stock_on_hand = {
+          [Op.gte]: LOW_STOCK_THRESHOLD,
+        };
+      } else {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid stock status.',
+        });
+      }
+    }
+
+    const products = await Product.findAll({
+      where,
+      attributes: [
+        'id',
+        'product_name',
+        'sku',
+        'barcode',
+        'category_id',
+        'base_unit_id',
+        'cost_price',
+        'stock_on_hand',
+        'reorder_level',
+        'is_active',
+      ],
+      include: [
+        {
+          model: Category,
+          as: 'category',
+          attributes: ['category_name'],
+          required: false,
+        },
+        {
+          model: Unit,
+          as: 'baseUnit',
+          attributes: ['unit_name', 'abbreviation'],
+          required: false,
+        },
+      ],
+      order: [['product_name', 'ASC']],
     });
+
+    const inventory = products.map(product => {
+      const item = product.toJSON();
+      const stock = Number(item.stock_on_hand);
+
+      let status = 'in_stock';
+
+      if (stock <= 0) {
+        status = 'out_of_stock';
+      } else if (stock < LOW_STOCK_THRESHOLD) {
+        status = 'low_stock';
+      }
+
+      return {
+        id: item.id,
+        product_name: item.product_name,
+        sku: item.sku,
+        barcode: item.barcode,
+        category_id: item.category_id,
+        category_name:
+          item.category?.category_name || 'Uncategorised',
+        base_unit_id: item.base_unit_id,
+        unit_name: item.baseUnit?.unit_name || 'Unit',
+        unit_abbreviation: item.baseUnit?.abbreviation || '',
+        cost_price: item.cost_price,
+        stock_on_hand: item.stock_on_hand,
+        reorder_level: item.reorder_level,
+        is_active: item.is_active,
+        stock_status: status,
+      };
+    });
+
+    const summaryResult = await Product.findAll({
+      attributes: [
+        [fn('COUNT', col('id')), 'total_products'],
+        [
+          fn(
+            'COALESCE',
+            fn('SUM', col('stock_on_hand')),
+            0
+          ),
+          'total_stock_units',
+        ],
+        [
+          literal(`
+            COUNT(*) FILTER (
+              WHERE stock_on_hand > 0
+              AND stock_on_hand < ${LOW_STOCK_THRESHOLD}
+            )
+          `),
+          'low_stock_products',
+        ],
+        [
+          literal(`
+            COUNT(*) FILTER (
+              WHERE stock_on_hand <= 0
+            )
+          `),
+          'out_of_stock_products',
+        ],
+      ],
+      where: { is_active: true },
+      raw: true,
+    });
+
+    const summary = summaryResult[0];
+
+    return res.json({
+      success: true,
+      inventory,
+      summary: {
+        total_products: Number(summary.total_products),
+        total_stock_units: Number(summary.total_stock_units),
+        low_stock_products: Number(summary.low_stock_products),
+        out_of_stock_products: Number(summary.out_of_stock_products),
+      },
+      total: inventory.length,
+    });
+
   } catch (error) {
     console.error('Get inventory error:', error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: 'Failed to retrieve inventory.',
     });
   }
 });
 
+// ======================================================
 // GET /api/inventory/movements
+// Retrieve stock movement history.
+// ======================================================
+
 router.get('/movements', async (req, res) => {
   try {
     const { search, movement_type } = req.query;
 
-    const result = await pool.query(
-      `
-      SELECT
-        sm.id,
-        sm.product_id,
-        p.product_name,
-        p.sku,
-        sm.user_id,
-        u.fullname AS staff_name,
-        u.fullname AS performed_by,
-        sm.movement_type AS source_movement_type,
-        CASE
-          WHEN sm.movement_type = 'adjustment'
-               AND sm.quantity_change > 0 THEN 'increase'
-          WHEN sm.movement_type = 'adjustment'
-               AND sm.quantity_change < 0 THEN 'decrease'
-          ELSE sm.movement_type
-        END AS movement_type,
-        ABS(sm.quantity_change) AS quantity,
-        sm.quantity_change,
-        sm.notes AS reason,
-        sm.created_at
-      FROM stock_movements sm
-      JOIN products p ON p.id = sm.product_id
-      LEFT JOIN users u ON u.id = sm.user_id
-      WHERE
-        (
-          $1::text IS NULL
-          OR p.product_name ILIKE '%' || $1 || '%'
-          OR p.sku ILIKE '%' || $1 || '%'
-          OR sm.notes ILIKE '%' || $1 || '%'
-        )
-        AND (
-          $2::text IS NULL
-          OR (
-            $2 IN ('increase', 'decrease')
-            AND sm.movement_type = 'adjustment'
-            AND (
-              ($2 = 'increase' AND sm.quantity_change > 0)
-              OR
-              ($2 = 'decrease' AND sm.quantity_change < 0)
-            )
-          )
-          OR (
-            $2 NOT IN ('increase', 'decrease')
-            AND sm.movement_type = $2
-          )
-        )
-      ORDER BY sm.created_at DESC, sm.id DESC
-      LIMIT 200
-      `,
-      [
-        search && search.trim() ? search.trim() : null,
-        movement_type && movement_type !== 'All'
-          ? movement_type
-          : null,
-      ]
-    );
+    const where = {};
 
-    res.json({
-      success: true,
-      movements: result.rows,
-      total: result.rows.length,
+    if (search && search.trim()) {
+      const term = `%${search.trim()}%`;
+
+      where[Op.or] = [
+        { '$product.product_name$': { [Op.iLike]: term } },
+        { '$product.sku$': { [Op.iLike]: term } },
+        { notes: { [Op.iLike]: term } },
+      ];
+    }
+
+    if (movement_type && movement_type !== 'All') {
+      if (movement_type === 'increase') {
+        where.movement_type = 'adjustment';
+        where.quantity_change = { [Op.gt]: 0 };
+      } else if (movement_type === 'decrease') {
+        where.movement_type = 'adjustment';
+        where.quantity_change = { [Op.lt]: 0 };
+      } else {
+        where.movement_type = movement_type;
+      }
+    }
+
+    const movements = await StockMovement.findAll({
+      where,
+      attributes: [
+        'id',
+        'product_id',
+        'user_id',
+        'movement_type',
+        'quantity_change',
+        'notes',
+        'created_at',
+      ],
+      include: [
+        {
+          model: Product,
+          as: 'product',
+          attributes: ['product_name', 'sku'],
+          required: true,
+        },
+        {
+          model: User,
+          as: 'user',
+          attributes: ['fullname'],
+          required: false,
+        },
+      ],
+      order: [
+        ['created_at', 'DESC'],
+        ['id', 'DESC'],
+      ],
+      limit: 200,
     });
+
+    const result = movements.map(movement => {
+      const item = movement.toJSON();
+      const quantityChange = Number(item.quantity_change);
+
+      let type = item.movement_type;
+
+      if (type === 'adjustment') {
+        type = quantityChange > 0 ? 'increase' : 'decrease';
+      }
+
+      const staffName = item.user?.fullname || null;
+
+      return {
+        id: item.id,
+        product_id: item.product_id,
+        product_name: item.product?.product_name || null,
+        sku: item.product?.sku || null,
+        user_id: item.user_id,
+        staff_name: staffName,
+        performed_by: staffName,
+        source_movement_type: item.movement_type,
+        movement_type: type,
+        quantity: Math.abs(quantityChange),
+        quantity_change: item.quantity_change,
+        reason: item.notes,
+        created_at: item.created_at,
+      };
+    });
+
+    return res.json({
+      success: true,
+      movements: result,
+      total: result.length,
+    });
+
   } catch (error) {
     console.error('Get stock movements error:', error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: 'Failed to retrieve stock movement history.',
     });
   }
 });
 
+// ======================================================
 // POST /api/inventory/adjustments
-router.post('/adjustments', managersOnly, async (req, res) => {
-  let client;
-  let transactionStarted = false;
+// Increase or decrease stock safely.
+// ======================================================
 
+router.post('/adjustments', managersOnly, async (req, res) => {
   try {
     const {
       product_id,
@@ -205,7 +318,12 @@ router.post('/adjustments', managersOnly, async (req, res) => {
       reason,
     } = req.body;
 
-    if (!product_id || !Number.isInteger(Number(product_id))) {
+    const productId = Number(product_id);
+
+    if (
+      !Number.isSafeInteger(productId) ||
+      productId <= 0
+    ) {
       return res.status(400).json({
         success: false,
         message: 'A valid product is required.',
@@ -233,112 +351,86 @@ router.post('/adjustments', managersOnly, async (req, res) => {
       });
     }
 
-    client = await pool.connect();
-
-    await client.query('BEGIN');
-    transactionStarted = true;
-
-    const productResult = await client.query(
-      `
-      SELECT id, product_name, stock_on_hand
-      FROM products
-      WHERE id = $1
-      FOR UPDATE
-      `,
-      [Number(product_id)]
-    );
-
-    if (productResult.rows.length === 0) {
-      await client.query('ROLLBACK');
-      transactionStarted = false;
-
-      return res.status(404).json({
-        success: false,
-        message: 'Product not found.',
-      });
-    }
-
-    const product = productResult.rows[0];
-    const previousStock = Number(product.stock_on_hand);
     const adjustmentQuantity = Number(quantity);
 
-    const signedQuantity =
-      movement_type === 'increase'
-        ? adjustmentQuantity
-        : -adjustmentQuantity;
-
-    const newStock = previousStock + signedQuantity;
-
-    if (newStock < 0) {
-      await client.query('ROLLBACK');
-      transactionStarted = false;
-
-      return res.status(400).json({
-        success: false,
-        message: 'Insufficient stock. Stock cannot become negative.',
+    const result = await sequelize.transaction(async transaction => {
+      const product = await Product.findByPk(productId, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
       });
-    }
 
-    await client.query(
-      `
-      UPDATE products
-      SET stock_on_hand = $1
-      WHERE id = $2
-      `,
-      [newStock, product.id]
-    );
+      if (!product) {
+        const error = new Error('Product not found.');
+        error.statusCode = 404;
+        throw error;
+      }
 
-    const movementResult = await client.query(
-      `
-      INSERT INTO stock_movements (
-        product_id,
-        user_id,
-        movement_type,
-        quantity_change,
-        notes
-      )
-      VALUES ($1, $2, 'adjustment', $3, $4)
-      RETURNING *
-      `,
-      [
-        product.id,
-        req.user.userId,
-        signedQuantity,
-        reason.trim(),
-      ]
-    );
+      const previousStock = Number(product.stock_on_hand);
 
-    await client.query('COMMIT');
-    transactionStarted = false;
+      const signedQuantity =
+        movement_type === 'increase'
+          ? adjustmentQuantity
+          : -adjustmentQuantity;
 
-    res.status(201).json({
+      const newStock = Number(
+        (previousStock + signedQuantity).toFixed(4)
+      );
+
+      if (newStock < 0) {
+        const error = new Error(
+          'Insufficient stock. Stock cannot become negative.'
+        );
+        error.statusCode = 400;
+        throw error;
+      }
+
+      await product.update(
+        { stock_on_hand: newStock },
+        { transaction }
+      );
+
+      const movement = await StockMovement.create(
+        {
+          product_id: product.id,
+          user_id: req.user.userId,
+          movement_type: 'adjustment',
+          quantity_change: signedQuantity,
+          notes: reason.trim(),
+          created_at: new Date(),
+        },
+        { transaction }
+      );
+
+      return {
+        product: {
+          id: product.id,
+          product_name: product.product_name,
+          previous_stock: previousStock,
+          new_stock: newStock,
+        },
+        movement: movement.toJSON(),
+      };
+    });
+
+    return res.status(201).json({
       success: true,
       message: 'Stock adjusted successfully.',
-      product: {
-        id: product.id,
-        product_name: product.product_name,
-        previous_stock: previousStock,
-        new_stock: newStock,
-      },
-      movement: movementResult.rows[0],
+      product: result.product,
+      movement: result.movement,
     });
-  } catch (error) {
-    if (client && transactionStarted) {
-      await client.query('ROLLBACK');
-    }
 
+  } catch (error) {
     console.error('Stock adjustment error:', error);
 
-    res.status(500).json({
+    return res.status(error.statusCode || 500).json({
       success: false,
-      message: 'Failed to adjust stock.',
+      message: error.statusCode
+        ? error.message
+        : 'Failed to adjust stock.',
     });
-  } finally {
-    if (client) {
-      client.release();
-    }
   }
 });
 
 module.exports = router;
+
 

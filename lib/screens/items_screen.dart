@@ -1,6 +1,6 @@
-
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
+import 'supplier_registration_screen.dart';
 
 class Product {
   final int id;
@@ -31,7 +31,6 @@ class Product {
 
   factory Product.fromJson(Map<String, dynamic> json) {
     final sellingUnits = (json['selling_units'] as List?) ?? [];
-
     Map<String, dynamic>? defaultUnit;
 
     for (final item in sellingUnits) {
@@ -88,6 +87,7 @@ class _ItemsScreenState extends State<ItemsScreen> {
   List<Product> _products = [];
   List<Map<String, dynamic>> _categories = [];
   List<Map<String, dynamic>> _units = [];
+  List<Map<String, dynamic>> _suppliers = [];
 
   bool _isLoading = true;
   String? _errorMessage;
@@ -115,6 +115,7 @@ class _ItemsScreenState extends State<ItemsScreen> {
         ApiService.getProducts(),
         ApiService.getCategories(),
         ApiService.getUnits(),
+        ApiService.getSuppliers(),
       ]);
 
       if (!mounted) return;
@@ -122,6 +123,7 @@ class _ItemsScreenState extends State<ItemsScreen> {
       final productResult = results[0];
       final categoryResult = results[1];
       final unitResult = results[2];
+      final supplierResult = results[3];
 
       if (productResult['success'] != true) {
         throw Exception(
@@ -157,6 +159,12 @@ class _ItemsScreenState extends State<ItemsScreen> {
         _units = ((unitResult['units'] as List?) ?? [])
             .map((item) => Map<String, dynamic>.from(item))
             .toList();
+
+        _suppliers = supplierResult['success'] == true
+            ? ((supplierResult['suppliers'] as List?) ?? [])
+                .map((item) => Map<String, dynamic>.from(item))
+                .toList()
+            : [];
 
         _isLoading = false;
       });
@@ -201,6 +209,7 @@ class _ItemsScreenState extends State<ItemsScreen> {
 
     int? selectedCategoryId = product?.categoryId;
     int? selectedUnitId = product?.baseUnitId;
+    int? selectedSupplierId;
 
     final additionalUnits = <_AdditionalUnitForm>[];
     final formKey = GlobalKey<FormState>();
@@ -278,10 +287,11 @@ class _ItemsScreenState extends State<ItemsScreen> {
                   barcode: barcodeController.text.trim(),
                   sku: skuController.text.trim(),
                   categoryId: selectedCategoryId,
-                 baseUnitId: selectedUnitId!,
+                  baseUnitId: selectedUnitId!,
                   costPrice: double.parse(costController.text),
                   sellingPrice: double.parse(sellingController.text),
                   openingStock: double.parse(stockController.text),
+                  supplierId: selectedSupplierId,
                   reorderLevel: double.parse(reorderController.text),
                   additionalUnits: additionalUnitData,
                 );
@@ -455,12 +465,87 @@ class _ItemsScreenState extends State<ItemsScreen> {
                           enabled: product == null,
                         ),
 
-                        if (product == null)
+                        if (product == null) ...[
                           _textField(
                             controller: stockController,
                             label: 'Opening Stock (base units)',
                             numeric: true,
                           ),
+
+                          DropdownButtonFormField<int?>(
+                            initialValue: selectedSupplierId,
+                            decoration: const InputDecoration(
+                              labelText: 'Opening Stock Supplier (optional)',
+                              border: OutlineInputBorder(),
+                            ),
+                            items: [
+                              const DropdownMenuItem<int?>(
+                                value: null,
+                                child: Text('No supplier'),
+                              ),
+                              ..._suppliers.map((supplier) {
+                                return DropdownMenuItem<int?>(
+                                  value: _toInt(supplier['id']),
+                                  child: Text(
+                                    supplier['supplier_name']?.toString() ??
+                                        'Unnamed supplier',
+                                  ),
+                                );
+                              }),
+                            ],
+                            onChanged: (value) {
+                              dialogSetState(() {
+                                selectedSupplierId = value;
+                              });
+                            },
+                          ),
+
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton.icon(
+                              onPressed: () async {
+                                final registered = await Navigator.push<bool>(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        const SupplierRegistrationScreen(),
+                                  ),
+                                );
+
+                                if (!context.mounted || registered != true) {
+                                  return;
+                                }
+
+                                final result = await ApiService.getSuppliers();
+
+                                if (!context.mounted ||
+                                    result['success'] != true) {
+                                  return;
+                                }
+
+                                dialogSetState(() {
+                                  _suppliers =
+                                      ((result['suppliers'] as List?) ?? [])
+                                          .map((item) =>
+                                              Map<String, dynamic>.from(item))
+                                          .toList();
+                                });
+
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Supplier registered. Select it from the supplier list.',
+                                    ),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.add),
+                              label: const Text('Register new supplier'),
+                            ),
+                          ),
+
+                          const SizedBox(height: 8),
+                        ],
 
                         _textField(
                           controller: reorderController,
@@ -663,127 +748,124 @@ class _ItemsScreenState extends State<ItemsScreen> {
     });
   }
 
-  
-Future<bool?> _showAddCategoryDialog() async {
-  final nameController = TextEditingController();
-  final descriptionController = TextEditingController();
+  Future<bool?> _showAddCategoryDialog() async {
+    final nameController = TextEditingController();
+    final descriptionController = TextEditingController();
 
-  final result = await showDialog<bool>(
-    context: context,
-    builder: (dialogContext) {
-      // Declare saving outside StatefulBuilder so its value persists.
-      bool saving = false;
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        bool saving = false;
 
-      return StatefulBuilder(
-        builder: (context, setDialogState) {
-          return AlertDialog(
-            title: const Text('Add Product Category'),
-            content: SizedBox(
-              width: 350,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: nameController,
-                    decoration: const InputDecoration(
-                      labelText: 'Category Name',
-                      border: OutlineInputBorder(),
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('Add Product Category'),
+              content: SizedBox(
+                width: 350,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      decoration: const InputDecoration(
+                        labelText: 'Category Name',
+                        border: OutlineInputBorder(),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: descriptionController,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: 'Description (optional)',
-                      border: OutlineInputBorder(),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: descriptionController,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        labelText: 'Description (optional)',
+                        border: OutlineInputBorder(),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: saving
-                    ? null
-                    : () => Navigator.pop(dialogContext, false),
-                child: const Text('Cancel'),
-              ),
-              ElevatedButton(
-                onPressed: saving
-                    ? null
-                    : () async {
-                        if (nameController.text.trim().isEmpty) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Enter a category name.'),
-                            ),
-                          );
-                          return;
-                        }
+              actions: [
+                TextButton(
+                  onPressed: saving
+                      ? null
+                      : () => Navigator.pop(dialogContext, false),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          if (nameController.text.trim().isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Enter a category name.'),
+                              ),
+                            );
+                            return;
+                          }
 
-                        setDialogState(() {
-                          saving = true;
-                        });
-
-                        final response =
-                            await ApiService.registerCategory(
-                          categoryName: nameController.text.trim(),
-                          description:
-                              descriptionController.text.trim(),
-                        );
-
-                        if (!context.mounted ||
-                            !dialogContext.mounted) {
-                          return;
-                        }
-
-                        if (response['success'] == true) {
-                          Navigator.pop(dialogContext, true);
-                        } else {
                           setDialogState(() {
-                            saving = false;
+                            saving = true;
                           });
 
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                response['message'] ??
-                                    'Could not add category.',
-                              ),
-                              backgroundColor: Colors.red,
-                            ),
+                          final response =
+                              await ApiService.registerCategory(
+                            categoryName: nameController.text.trim(),
+                            description:
+                                descriptionController.text.trim(),
                           );
-                        }
-                      },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: primaryBlue,
-                  foregroundColor: Colors.white,
+
+                          if (!context.mounted ||
+                              !dialogContext.mounted) {
+                            return;
+                          }
+
+                          if (response['success'] == true) {
+                            Navigator.pop(dialogContext, true);
+                          } else {
+                            setDialogState(() {
+                              saving = false;
+                            });
+
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  response['message'] ??
+                                      'Could not add category.',
+                                ),
+                                backgroundColor: Colors.red,
+                              ),
+                            );
+                          }
+                        },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: primaryBlue,
+                    foregroundColor: Colors.white,
+                  ),
+                  child: saving
+                      ? const SizedBox(
+                          height: 18,
+                          width: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Text('Save Category'),
                 ),
-                child: saving
-                    ? const SizedBox(
-                        height: 18,
-                        width: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Text('Save Category'),
-              ),
-            ],
-          );
-        },
-      );
-    },
-  );
+              ],
+            );
+          },
+        );
+      },
+    );
 
-  nameController.dispose();
-  descriptionController.dispose();
+    nameController.dispose();
+    descriptionController.dispose();
 
-  return result;
-}
-
+    return result;
+  }
 
   Widget _textField({
     required TextEditingController controller,

@@ -1,5 +1,6 @@
 
 
+
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
@@ -16,28 +17,26 @@ class ApiService {
 
   // Decode API response safely.
   static Map<String, dynamic> _decodeResponse(http.Response response) {
-  try {
-    final decoded = jsonDecode(response.body);
+    try {
+      final decoded = jsonDecode(response.body);
 
-    if (decoded is Map<String, dynamic>) return decoded;
+      if (decoded is Map<String, dynamic>) return decoded;
 
-    return {
-      'success': false,
-      'message': 'Unexpected server response format.',
-    };
-  } catch (error) {
-    final body = response.body.length > 300
-        ? response.body.substring(0, 300)
-        : response.body;
+      return {
+        'success': false,
+        'message': 'Unexpected server response format.',
+      };
+    } catch (error) {
+      final body = response.body.length > 300
+          ? response.body.substring(0, 300)
+          : response.body;
 
-  
-
-    return {
-      'success': false,
-      'message': 'Invalid server response (HTTP ${response.statusCode}): $body',
-    };
+      return {
+        'success': false,
+        'message': 'Invalid server response (HTTP ${response.statusCode}): $body',
+      };
+    }
   }
-}
 
   // =====================================================
   // INVENTORY MANAGEMENT
@@ -60,20 +59,14 @@ class ApiService {
       }
 
       final uri = Uri.parse('$baseUrl/inventory').replace(
-        queryParameters:
-            queryParams.isEmpty ? null : queryParams,
+        queryParameters: queryParams.isEmpty ? null : queryParams,
       );
 
-     final response = await http.get(uri, headers: _headers);
-
-
-
-final data = _decodeResponse(response);
-
+      final response = await http.get(uri, headers: _headers);
+      final data = _decodeResponse(response);
 
       return {
-        'success': response.statusCode == 200 &&
-            data['success'] == true,
+        'success': response.statusCode == 200 && data['success'] == true,
         'inventory': data['inventory'] ?? [],
         'summary': data['summary'] ?? {},
         'total': data['total'] ?? 0,
@@ -112,8 +105,7 @@ final data = _decodeResponse(response);
 
       return {
         ...data,
-        'success': response.statusCode == 201 &&
-            data['success'] == true,
+        'success': response.statusCode == 201 && data['success'] == true,
       };
     } catch (error) {
       return {
@@ -140,8 +132,7 @@ final data = _decodeResponse(response);
       }
 
       final uri = Uri.parse('$baseUrl/inventory/movements').replace(
-        queryParameters:
-            queryParams.isEmpty ? null : queryParams,
+        queryParameters: queryParams.isEmpty ? null : queryParams,
       );
 
       final response = await http.get(uri, headers: _headers);
@@ -162,7 +153,6 @@ final data = _decodeResponse(response);
       };
     }
   }
-
 
   // =====================================================
   // 1. LOGIN
@@ -381,8 +371,6 @@ final data = _decodeResponse(response);
         'message': data['message'],
       };
     } catch (error) {
-      
-
       return {
         'success': false,
         'sales': [],
@@ -441,7 +429,6 @@ final data = _decodeResponse(response);
     }
   }
 
-
   // GET INDIVIDUAL SALE DETAILS
   static Future<Map<String, dynamic>> getSale({
     required int saleId,
@@ -459,8 +446,6 @@ final data = _decodeResponse(response);
         ...data,
       };
     } catch (error) {
-      
-
       return {
         'success': false,
         'message': 'Could not retrieve sale details: $error',
@@ -468,47 +453,44 @@ final data = _decodeResponse(response);
     }
   }
 
- static Future<Map<String, dynamic>> createSale({
-  required String paymentMethod,
-  required List<Map<String, dynamic>> items,
-  double discount = 0,
-  double taxAmount = 0,
-  String referenceNumber = '',
-  int? customerId,
-}) async {
-  try {
-    final response = await http.post(
-      Uri.parse('$baseUrl/sales'),
-      headers: _headers,
-      body: jsonEncode({
-        'payment_method': paymentMethod,
-        'items': items,
-        'discount': discount,
-        'tax_amount': taxAmount,
-        'reference_number': referenceNumber.trim().isEmpty
-            ? null
-            : referenceNumber.trim(),
-        'customer_id': customerId,
-      }),
-    );
+  static Future<Map<String, dynamic>> createSale({
+    required String paymentMethod,
+    required List<Map<String, dynamic>> items,
+    double discount = 0,
+    double taxAmount = 0,
+    String referenceNumber = '',
+    int? customerId,
+  }) async {
+    try {
+      final response = await http.post(
+        Uri.parse('$baseUrl/sales'),
+        headers: _headers,
+        body: jsonEncode({
+          'payment_method': paymentMethod,
+          'items': items,
+          'discount': discount,
+          'tax_amount': taxAmount,
+          'reference_number': referenceNumber.trim().isEmpty
+              ? null
+              : referenceNumber.trim(),
+          'customer_id': customerId,
+        }),
+      );
 
-    final data = _decodeResponse(response);
+      final data = _decodeResponse(response);
 
-    return {
-      ...data,
-      'success': response.statusCode == 201 && data['success'] == true,
-      'http_status': response.statusCode,
-    };
-  } catch (error) {
-    
-
-    return {
-      'success': false,
-      'message': 'Could not complete sale: $error',
-    };
+      return {
+        ...data,
+        'success': response.statusCode == 201 && data['success'] == true,
+        'http_status': response.statusCode,
+      };
+    } catch (error) {
+      return {
+        'success': false,
+        'message': 'Could not complete sale: $error',
+      };
+    }
   }
-}
-
 
   // =====================================================
   // 5. ACTIVATE / DEACTIVATE EMPLOYEE
@@ -828,6 +810,7 @@ final data = _decodeResponse(response);
     }
   }
 
+  // REGISTER PRODUCT
   static Future<Map<String, dynamic>> registerProduct({
     required String productName,
     String barcode = '',
@@ -837,6 +820,10 @@ final data = _decodeResponse(response);
     required double costPrice,
     required double sellingPrice,
     double openingStock = 0,
+
+    // Optional supplier for opening stock.
+    int? supplierId,
+
     double reorderLevel = 0,
     List<Map<String, dynamic>> additionalUnits = const [],
   }) async {
@@ -853,6 +840,10 @@ final data = _decodeResponse(response);
           'cost_price': costPrice,
           'selling_price': sellingPrice,
           'opening_stock': openingStock,
+
+          // Sent as null when no supplier is selected.
+          'opening_supplier_id': supplierId,
+
           'reorder_level': reorderLevel,
           'additional_units': additionalUnits,
         }),
@@ -956,8 +947,7 @@ final data = _decodeResponse(response);
       }
 
       final uri = Uri.parse('$baseUrl/purchases').replace(
-        queryParameters:
-            queryParams.isEmpty ? null : queryParams,
+        queryParameters: queryParams.isEmpty ? null : queryParams,
       );
 
       final response = await http.get(
